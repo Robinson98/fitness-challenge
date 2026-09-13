@@ -1,0 +1,67 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // missionProof/{userId}/{missionDate}.jpg — daily mission proof photos
+    // (src/services/missionService.ts), always re-encoded to JPEG
+    // client-side before upload (see src/utils/imageCompression.ts), so the
+    // fixed `.jpg` extension is enforced here too. Owner-only, capped at
+    // 5MB (mirrors the pre-compression cap in missionService.ts — the
+    // compressed file itself should land well under this), must actually be
+    // an image.
+    //
+    // create AND update are both allowed (unlike a typical create-only
+    // proof-of-record) because the app deliberately lets a participant
+    // replace today's photo — see completeDailyMission(). What stays
+    // permanent is enforced at the Firestore layer instead: firestore.rules
+    // locks missionCompletions' identity fields on update, so a replacement
+    // photo can never be attributed to a different day/user/challenge.
+    match /missionProof/{userId}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && fileName.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jpg$')
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+
+      allow delete: if false;
+    }
+
+    // inbody/{userId}/{measurementId}.jpg — optional InBody report photos
+    // attached to a measurement (src/services/measurementService.ts),
+    // always re-encoded to JPEG client-side before upload (see
+    // src/utils/imageCompression.ts). Owner-only, capped at 5MB, must
+    // actually be an image. filename must be exactly this user's own
+    // `${userId}_w{week}.jpg` (matching measurements' doc id scheme) so a
+    // signed-in user can't write into another user's folder even if they
+    // somehow got the storage path wrong — the {userId} in the path alone
+    // already prevents that, this is defense in depth.
+    //
+    // Measurements have no edit/correction flow (firestore.rules), so
+    // `update` here only matters for a rare edge case: deleteMeasurement()
+    // deletes this photo best-effort *after* deleting the Firestore doc,
+    // so if that Storage cleanup ever fails, a stale object can be left
+    // behind at this exact path — `update` is what lets a subsequent
+    // create for the same week overwrite it rather than being rejected as
+    // "already exists". `delete` is what deleteMeasurement() itself needs
+    // to clean up a photo when its measurement is removed.
+    match /inbody/{userId}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && fileName.matches('^' + userId + '_w[1-8]\\.jpg$')
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Deny everything else by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

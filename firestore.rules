@@ -1,0 +1,392 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    /** True if `field` has the same value before and after the write —
+     *  used to protect specific fields from being changed on update without
+     *  having to duplicate the whole schema in the rule. */
+    function unchanged(field) {
+      return request.resource.data[field] == resource.data[field];
+    }
+
+    /** The signed-in-at-the-time teamId of `uid`, or null if they have none
+     *  or don't exist. Used to validate that a write's `teamId` field
+     *  genuinely matches its owner's current team (missionCompletions, and
+     *  the team-join/create flows below) — never to gate a *read*: since the
+     *  Home page's leaderboards (V1.2) made participants/measurements/
+     *  missionCompletions globally readable, no read rule in this file needs
+     *  to compare team membership at all any more, only writes do. */
+    function userTeamId(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.teamId;
+    }
+
+    /** True if the signed-in user is a member of `teamId` — checked against
+     *  the members subcollection itself (the actual source of truth for
+     *  membership), not the denormalized users/{uid}.teamId field. Used both
+     *  to gate reading a team's member list and as an anti-abuse check when
+     *  joining/creating a team. */
+    function isMemberOfTeam(teamId) {
+      return exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+    }
+
+    /** True if the signed-in user's own users/{uid} doc has role=='admin'.
+     *  This is the ONLY authorization check the Admin Firestore Data Export
+     *  feature relies on — there's no Cloud Function or other server-side
+     *  gatekeeper in this project (a deliberate, explicitly-confirmed
+     *  architecture choice; see CLAUDE.md), so this rule engine call *is*
+     *  the server-side enforcement. It's sound because `role` itself is
+     *  tamper-proof: users/{userId}'s `create` rule forces `role ==
+     *  'participant'`, and every `update` branch requires `unchanged('role')`
+     *  — no client write path can ever set role to 'admin'. Only trusted
+     *  server-side tooling (the Firebase Admin SDK, which bypasses these
+     *  rules entirely) can promote a user, e.g. via the console or a one-off
+     *  script. Costs one get() per request, memoized across every document
+     *  a single request's rule evaluation touches (same reasoning as
+     *  userTeamId/isMemberOfTeam above) — safe to call from a rule that
+     *  evaluates once per document in a list/query result. */
+    function isAdmin() {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // users/{userId} — profile info. Doc id == the owner's uid.
+    // Owner+admin-only to read: this collection carries email/age/height/
+    // gender alongside name, and Firestore rules can't grant read access to
+    // just one field of a document — the only way to let other participants
+    // see a display name without also exposing the rest was to stop trying
+    // to expose fields of THIS document at all. The Home page's Fat Loss /
+    // Muscle Gain leaderboards used to read name/photo straight from here
+    // (an earlier, explicitly-confirmed trade-off) — that was reversed once
+    // the privacy cost was made explicit; `name` is denormalized onto
+    // participants/{userId} instead (see that match block and the
+    // Participant type's doc comment) and this collection was locked back
+    // down. `isAdmin()` is the one exception, for the Admin Data Export /
+    // Daily Mission Shortlist features, which are allowed to see everything.
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      // uid must be self-consistent with the doc id at creation time, and
+      // role starts out as a plain participant — nothing in V1 lets a client
+      // mint an admin account.
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'participant';
+
+      // Two, and only two, kinds of update are allowed:
+      //  (a) a profile edit (EditableProfile: name/gender/age/height/
+      //      profileImageUrl, via updateUser()) — teamId untouched, or
+      //  (b) the one-time team assignment createTeam()/joinTeamByInviteCode()
+      //      make as part of their transaction — teamId moving from null to
+      //      a real team id, nothing else about the profile changing. There
+      //      is no "leave team" flow, so this never runs the other direction.
+      // uid, role and challengeId are protected in both cases.
+      allow update: if isOwner(userId) && (
+        (unchanged('uid') && unchanged('role') && unchanged('challengeId') && unchanged('teamId'))
+        || (
+          unchanged('uid') && unchanged('role') && unchanged('challengeId')
+          && unchanged('name') && unchanged('email') && unchanged('gender')
+          && unchanged('age') && unchanged('height') && unchanged('profileImageUrl')
+          && unchanged('createdAt')
+          && resource.data.teamId == null
+          && request.resource.data.teamId is string
+          && request.resource.data.teamId.size() > 0
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // participants/{userId} — starting values + goals, PLUS a denormalized
+    // `name` (see the Participant type's doc comment for why it lives here:
+    // users/{userId} is owner+admin-only, so this is the one field of a
+    // participant's identity anyone else can see at all). Globally readable:
+    // the Home page's Fat Loss / Muscle Gain leaderboards rank EVERY
+    // participant in the challenge, not just teammates, and there's no
+    // separate leaderboard collection to serve that from instead (a
+    // deliberate, confirmed trade-off — see leaderboardService.ts). The
+    // write path stays owner-restricted.
+    match /participants/{userId} {
+      allow read: if isSignedIn();
+
+      allow create: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0;
+
+      // userId, challengeId and the starting* baseline captured at challenge
+      // day 1 are protected — a participant can move their goalposts
+      // (updateParticipantGoals) and re-sync their display name
+      // (updateParticipantName, whenever My Profile saves a name change),
+      // but not rewrite where they started from or whose doc this is.
+      allow update: if isOwner(userId)
+        && unchanged('userId')
+        && unchanged('challengeId')
+        && unchanged('startingWeight')
+        && unchanged('startingBodyFat')
+        && unchanged('startingMuscleMass')
+        && unchanged('startingVisceralFat');
+
+      allow delete: if false;
+    }
+
+    // measurements/{measurementId} — weekly check-ins ("weigh-outs").
+    // Globally readable, same reasoning as participants/{userId} above.
+    // Immutable once created — no update path at all, satisfying
+    // requirement #10's "historical measurement ownership" protection by
+    // construction rather than by locking individual fields. There's no
+    // correction flow: a mistaken measurement is deleted outright by its
+    // owner (deleteMeasurement() in measurementService.ts) and re-logged
+    // from scratch via create — deleting frees the week id back up, since
+    // "already logged" is just "a doc exists at that id".
+    //
+    // measurementId is always `${userId}_w${week}` (see measurementService.ts),
+    // which is what makes "one measurement per participant per week" work:
+    // a create for a week that's already logged targets an existing doc,
+    // which Firestore evaluates as an update — and there is no allow update
+    // rule below, so it's rejected outright rather than silently overwriting
+    // history. The only way to log that week again is delete-then-create.
+    match /measurements/{measurementId} {
+      allow read: if isSignedIn();
+
+      // inbodyImageUrl/inbodyStoragePath are REQUIRED (must be a non-empty
+      // string, not null) — an InBody report photo is mandatory to log a
+      // measurement at all, enforced here so client-side validation
+      // (LogMeasurementCard/ImageUploadField, createMeasurement()'s
+      // non-optional file parameter) isn't the only thing standing between
+      // a participant and a measurement with no proof. Measurements created
+      // before this requirement existed may still have these as null — this
+      // only gates NEW creates, not reads of old data (see the read rule
+      // above, which doesn't touch these fields at all).
+      allow create: if isOwner(request.resource.data.userId)
+        && measurementId == request.resource.data.userId + '_w' + string(request.resource.data.week)
+        && request.resource.data.week is int
+        && request.resource.data.week >= 1 && request.resource.data.week <= 8
+        && request.resource.data.challengeId is string
+        && request.resource.data.weight is number
+        && request.resource.data.bodyFat is number
+        && request.resource.data.muscleMass is number
+        && request.resource.data.visceralFat is number
+        && request.resource.data.measuredAt is number
+        && request.resource.data.inbodyImageUrl is string
+        && request.resource.data.inbodyImageUrl.size() > 0
+        && request.resource.data.inbodyStoragePath is string
+        && request.resource.data.inbodyStoragePath.size() > 0;
+
+      allow update: if false;
+
+      allow delete: if isOwner(resource.data.userId);
+    }
+
+    // challenges/{challengeId} — shared, non-sensitive challenge metadata.
+    // Any authenticated participant may read it; only trusted server-side
+    // tooling (Admin SDK, which bypasses these rules) may write it.
+    match /challenges/{challengeId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // events/{eventId} — Upcoming Events shown on the Home page. Same
+    // shape as challenges/{challengeId} above: no in-app create/update/
+    // delete flow at all (deliberately no Admin event management), so
+    // `write` is unconditionally false — only trusted server-side tooling
+    // (the Firebase Admin SDK, which bypasses these rules, or the Console)
+    // ever writes here. `isPublished`/`eventDate` filtering happens in the
+    // query itself (subscribeToUpcomingEvents), not in this rule — an
+    // unpublished or past event is still technically readable by any
+    // signed-in user if queried without those filters, same trade-off
+    // already accepted for every other globally-readable collection above.
+    match /events/{eventId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // missionCompletions/{userId}_{missionDate} — daily mission check-ins,
+    // each proven by a photo in Cloud Storage (see storage.rules). Globally
+    // readable — the Home page's Team Leaderboard runs a count() aggregation
+    // query per team over this collection (see leaderboardService.ts),
+    // which is governed by the same read rule as a normal query. A
+    // participant may *replace* today's proof photo, so both create and
+    // update are allowed — but a record's identity (userId, challengeId,
+    // missionDate) and its createdAt audit stamp can never change, and
+    // `completed` can only ever be set true (there's no "un-complete" flow).
+    //
+    // The doc id is always `${userId}_${missionDate}` (see
+    // missionService.ts), which is what makes "one completion per
+    // participant per day" hold without a query — a create always targets
+    // that exact id, and completionId == userId_missionDate is checked below
+    // so a client can't register a completion for someone else's id share
+    // or under a mismatched date.
+    //
+    // `teamId` is validated (not just accepted) on every write — it feeds
+    // the Team Leaderboard's per-team XP count directly (`where('teamId',
+    // '==', teamId)`), so unlike a purely cosmetic denormalized field, a
+    // spoofed value here would let a participant inflate a DIFFERENT team's
+    // public score. It's re-checked against the owner's actual current team
+    // on update too (not locked unchanged) — there's no team-switching flow
+    // in this app, so this never actually differs from what's already
+    // there, but re-validating rather than locking is what lets a record
+    // made before this field existed (or before its owner had a team)
+    // self-heal the next time it's touched.
+    match /missionCompletions/{completionId} {
+      allow read: if isSignedIn();
+
+      allow create: if isOwner(request.resource.data.userId)
+        && completionId == request.resource.data.userId + '_' + request.resource.data.missionDate
+        && request.resource.data.missionDate is string
+        && request.resource.data.missionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.challengeId is string
+        && request.resource.data.completed == true
+        && request.resource.data.photoUrl is string
+        && request.resource.data.storagePath is string
+        && request.resource.data.completedAt is number
+        && request.resource.data.teamId == userTeamId(request.resource.data.userId);
+
+      allow update: if isOwner(resource.data.userId)
+        && unchanged('userId')
+        && unchanged('challengeId')
+        && unchanged('missionDate')
+        && unchanged('createdAt')
+        && request.resource.data.teamId == userTeamId(resource.data.userId)
+        && request.resource.data.completed == true
+        && request.resource.data.photoUrl is string
+        && request.resource.data.storagePath is string
+        && request.resource.data.completedAt is number;
+
+      allow delete: if false;
+    }
+
+    // teams/{teamId} — up to 4 participants racing together. Team Score/XP
+    // is NOT a field here (see src/utils/teamScore.ts) — it's always
+    // computed live from missionCompletions, so there's nothing under this
+    // path for a participant to directly edit as "XP" or "score".
+    //
+    // The team doc itself (name, captainId, inviteCode, memberCount,
+    // timestamps) is readable by any signed-in user — joinTeamByInviteCode()
+    // has to be able to look up a team by its code *before* the joiner is a
+    // member, and Firestore rules can't tell "a query filtered by
+    // inviteCode" apart from any other read of the same document. None of
+    // these fields are sensitive the way a photo or a measurement is.
+    // Member identities (name, photo) are still restricted to actual
+    // teammates — see the members subcollection below.
+    match /teams/{teamId} {
+      allow read: if isSignedIn();
+
+      // Creating a team: the creator becomes captain with memberCount 1,
+      // and must not already be on a team — checked against the CURRENT
+      // (pre-transaction) state of their own user doc, not a value the
+      // client could fake.
+      allow create: if isOwner(request.resource.data.captainId)
+        && request.resource.data.memberCount == 1
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.challengeId is string
+        && request.resource.data.inviteCode is string
+        && userTeamId(request.auth.uid) == null;
+
+      // The only update this app ever makes to a team doc is
+      // joinTeamByInviteCode()'s memberCount + 1 — nothing else (name,
+      // captainId, challengeId, inviteCode, createdAt) can ever change.
+      // Capped at MAX_TEAM_MEMBERS(4) via `resource.data.memberCount < 4`,
+      // and restricted to genuinely new joiners so the same user can't
+      // repeat the increment.
+      //
+      // Known limitation: because Firestore rules can't see sibling writes
+      // in the same transaction/batch nor run aggregate queries, this
+      // increment can't be *cryptographically* tied to "a real matching
+      // member doc was created in the same operation" — only to "the
+      // increment's own preconditions look legitimate". A sufficiently
+      // determined client issuing raw writes (bypassing the app entirely)
+      // could in principle inflate a team's memberCount without ever
+      // registering as a real member. Closing that completely would need a
+      // server-side function (e.g. a Cloud Function trigger maintaining
+      // memberCount from the members subcollection) — out of scope for this
+      // app's current serverless-frontend-only architecture and its scale
+      // (a few hundred participants, not an adversarial audience).
+      allow update: if unchanged('captainId') && unchanged('challengeId')
+        && unchanged('inviteCode') && unchanged('name') && unchanged('createdAt')
+        && resource.data.memberCount < 4
+        && request.resource.data.memberCount == resource.data.memberCount + 1
+        && userTeamId(request.auth.uid) == null
+        && !isMemberOfTeam(teamId);
+
+      allow delete: if false;
+    }
+
+    match /teams/{teamId}/members/{userId} {
+      // Member identities (name, photo) are restricted to actual teammates —
+      // checked directly against this collection (isMemberOfTeam), not by
+      // cross-referencing users/{uid}.teamId, so every document in the list
+      // resolves the same yes/no for a given reader. isAdmin() is the one
+      // exception, needed so the Admin Data Export feature's arbitrary
+      // collection-path browser can reach this subcollection too.
+      allow read: if isSignedIn() && (isMemberOfTeam(teamId) || isAdmin());
+
+      // A member doc can only ever be created by the user it's FOR (doc id
+      // == field == the writer's own uid) — as either the founding captain
+      // (createTeam()) or a brand-new joiner (joinTeamByInviteCode()). Both
+      // share the same real precondition: not already on a team, and not
+      // already a member of this exact team. `role` itself isn't a
+      // security-sensitive field — actual captain authority is always
+      // checked against teams/{teamId}.captainId (immutable once set), not
+      // this label — so it's accepted as either value rather than needing
+      // a same-transaction cross-check against the parent team doc (which
+      // security rules can't reliably do — see the parent match's comment).
+      allow create: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && request.resource.data.role in ['captain', 'member']
+        && request.resource.data.name is string
+        && request.resource.data.joinedAt is number
+        && userTeamId(userId) == null
+        && !isMemberOfTeam(teamId);
+
+      // No leave/remove flow in this version — members are permanent once
+      // added, which also means `role` can never be "arbitrarily changed"
+      // after creation (it can't be changed at all).
+      allow update, delete: if false;
+    }
+
+    // adminExportLogs/{logId} — export activity log for the Admin Data
+    // Export feature. Auto-id documents (see logAdminExport() in
+    // adminService.ts), one per export. This is a plain authenticated
+    // client write, not a cryptographically tamper-proof audit trail: a
+    // malicious admin could in principle export data without ever calling
+    // logAdminExport (there's no server-side function forcing every read
+    // through this log) — an accepted trade-off of the "Firestore rules
+    // only, no Cloud Functions" architecture decision. It's still a real,
+    // auditable record of every export made through the app itself.
+    match /adminExportLogs/{logId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin()
+        && request.resource.data.adminUid == request.auth.uid
+        && request.resource.data.adminEmail is string
+        && request.resource.data.collectionPath is string
+        && request.resource.data.collectionPath.size() > 0
+        && request.resource.data.documentCount is int
+        && request.resource.data.documentCount >= 0
+        && request.resource.data.exportedAt is number;
+
+      allow update, delete: if false;
+    }
+
+    // Everything else defaults to admin-read-only, deny-write. This is what
+    // lets the Admin Data Export feature's collection-path browser reach a
+    // collection with no rule of its own above (including any future one) —
+    // an admin can read it, nobody else and nothing can write to it here.
+    // Every non-admin-specific collection above already grants read to any
+    // signed-in user, which is a superset of isAdmin() for those paths, so
+    // this fallback in practice only matters for admin-only/unlisted paths.
+    match /{document=**} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+  }
+}
