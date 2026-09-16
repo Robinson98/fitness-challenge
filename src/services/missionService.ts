@@ -19,7 +19,7 @@ import type { MissionCompletion, NewMissionCompletion } from '../types'
 const COLLECTION = 'missionCompletions'
 
 /** Cap on the *original* file, before compression — mirrors storage.rules. */
-const MAX_SOURCE_BYTES = 5 * 1024 * 1024
+const MAX_SOURCE_BYTES = 10 * 1024 * 1024
 
 /**
  * Deterministic id so a participant can have at most one completion record
@@ -67,7 +67,7 @@ export async function completeDailyMission(
     throw new Error('Please choose an image file.')
   }
   if (photoFile.size > MAX_SOURCE_BYTES) {
-    throw new Error('That image is too large — please choose one under 5 MB.')
+    throw new Error('That image is too large — please choose one under 10 MB.')
   }
 
   const { blob } = await compressImageToJpeg(photoFile)

@@ -45,7 +45,7 @@ export function LeaderboardSection({
   emptyMessage = 'No data yet.',
 }: LeaderboardSectionProps) {
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex min-w-0 flex-col gap-3">
       <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
         <span aria-hidden="true">{icon}</span> {title}
       </h3>
@@ -115,7 +115,7 @@ function LeaderboardList({
 
       {/* Ranks 4-10: compact list */}
       {rest.length > 0 && (
-        <div className="flex flex-col divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-900 dark:border-slate-800">
+        <div className="flex min-w-0 flex-col divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-900 dark:border-slate-800">
           {rest.map((entry, i) => (
             <LeaderboardRow key={entry.id} rank={i + 4} entry={entry} formatValue={formatValue} />
           ))}
@@ -214,7 +214,7 @@ function LeaderboardRow({
   highlightLabel?: string
 }) {
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5">
+    <div className="flex min-w-0 max-w-[90vw] items-center gap-3 px-3 py-2.5">
       <span
         className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
           highlightLabel

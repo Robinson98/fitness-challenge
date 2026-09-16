@@ -125,6 +125,7 @@ export function UpcomingEventsSection({ events, loading, error }: UpcomingEvents
           alt={viewingEvent.title}
           title={viewingEvent.title}
           subtitle={formatDate(viewingEvent.eventDate)}
+          description={viewingEvent.description?.trim() || null}
           onClose={() => setViewingEvent(null)}
         />
       )}

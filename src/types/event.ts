@@ -17,6 +17,11 @@ export interface Event {
    *  event doc is seeded, not by any code in this app. */
   imageUrl: string
   imageStoragePath: string
+  /** Shown in the event detail view opened from the Upcoming Events
+   *  carousel. Optional/nullable since events seeded before this field
+   *  existed won't have it — render the detail view without a description
+   *  section rather than assuming it's always present. */
+  description?: string | null
   /** Only `isPublished == true` events with a future-or-today `eventDate`
    *  are ever queried for the Home page — see subscribeToUpcomingEvents(). */
   isPublished: boolean

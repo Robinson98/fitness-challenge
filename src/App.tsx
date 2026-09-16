@@ -7,6 +7,9 @@ import { AppLayout } from './layouts/AppLayout'
 import { AuthLayout } from './layouts/AuthLayout'
 import { Login } from './pages/Login'
 import { Register } from './pages/Register'
+import { ForgotPassword } from './pages/ForgotPassword'
+// import { ResetPassword } from './pages/ResetPassword'
+import { ResetPasswordSuccessful } from './pages/ResetPasswordSuccessful'
 import { Home } from './pages/Home'
 import { Missions } from './pages/Missions'
 import { Team } from './pages/Team'
@@ -23,6 +26,8 @@ function App() {
           <Route element={<AuthLayout />}>
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPasswordSuccessful />} />
           </Route>
         </Route>
 

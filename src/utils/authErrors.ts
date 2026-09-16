@@ -16,6 +16,12 @@ export function toFriendlyAuthError(error: unknown): string {
         return 'Password does not meet the minimum strength requirements.'
       case 'auth/too-many-requests':
         return 'Too many attempts. Please wait a moment and try again.'
+      case 'auth/expired-action-code':
+        return 'This password reset link has expired. Please request a new one.'
+      case 'auth/invalid-action-code':
+        return 'This password reset link is invalid or has already been used. Please request a new one.'
+      case 'auth/user-disabled':
+        return 'This account has been disabled. Please contact support.'
       default:
         return 'Something went wrong. Please try again.'
     }

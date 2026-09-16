@@ -46,6 +46,13 @@ export function Login() {
         onChange={(e) => setPassword(e.target.value)}
       />
 
+      <Link
+        to="/forgot-password"
+        className="-mt-2 self-end text-sm font-medium text-emerald-600 dark:text-emerald-400"
+      >
+        Forgot Password?
+      </Link>
+
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}

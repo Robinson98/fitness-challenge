@@ -7,7 +7,7 @@ service firebase.storage {
     // (src/services/missionService.ts), always re-encoded to JPEG
     // client-side before upload (see src/utils/imageCompression.ts), so the
     // fixed `.jpg` extension is enforced here too. Owner-only, capped at
-    // 5MB (mirrors the pre-compression cap in missionService.ts — the
+    // 10MB (mirrors the pre-compression cap in missionService.ts — the
     // compressed file itself should land well under this), must actually be
     // an image.
     //
@@ -23,7 +23,7 @@ service firebase.storage {
       allow create, update: if request.auth != null
         && request.auth.uid == userId
         && fileName.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jpg$')
-        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
 
       allow delete: if false;
@@ -53,7 +53,7 @@ service firebase.storage {
       allow create, update: if request.auth != null
         && request.auth.uid == userId
         && fileName.matches('^' + userId + '_w[1-8]\\.jpg$')
-        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.size < 10 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
 
       allow delete: if request.auth != null && request.auth.uid == userId;

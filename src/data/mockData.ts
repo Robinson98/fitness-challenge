@@ -244,6 +244,8 @@ export const MOCK_UPCOMING_EVENTS: Event[] = [
     eventDate: Date.now() + 5 * DAY_MS,
     imageUrl: mockEventImage('🏃'),
     imageStoragePath: 'events/demo-event-fun-run/cover.jpg',
+    description:
+      'Join us for a fun and energetic 5K run with the Mega Challenge community. All paces welcome — water stations along the route and a light breakfast at the finish line.',
     isPublished: true,
     createdAt: Date.now() - 10 * DAY_MS,
   },
@@ -253,6 +255,7 @@ export const MOCK_UPCOMING_EVENTS: Event[] = [
     eventDate: Date.now() + 12 * DAY_MS,
     imageUrl: mockEventImage('🥗'),
     imageStoragePath: 'events/demo-event-nutrition-workshop/cover.jpg',
+    description: null,
     isPublished: true,
     createdAt: Date.now() - 8 * DAY_MS,
   },
