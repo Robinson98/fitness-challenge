@@ -187,6 +187,15 @@ export function subscribeToTeam(
   )
 }
 
+/** One-off (non-live) fetch of a single team's member roster — used by
+ *  leaderboardService.ts to build a userId -> teamId map for the Team XP
+ *  leaderboard's per-team grouping. Prefer subscribeToTeamMembers from a
+ *  component so the UI stays in sync. */
+export async function getTeamMembers(teamId: string): Promise<TeamMember[]> {
+  const snap = await getDocs(collection(db, TEAMS_COLLECTION, teamId, MEMBERS_SUBCOLLECTION))
+  return snap.docs.map((d) => d.data() as TeamMember)
+}
+
 /** Live-subscribes to a team's member roster. */
 export function subscribeToTeamMembers(
   teamId: string,

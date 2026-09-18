@@ -1,47 +1,95 @@
-import { collection, getCountFromServer, getDocs, query, where } from 'firebase/firestore'
-import { db } from '../firebase/config'
+import { getAllTeamsForChallenge, getTeamMembers } from './teamService'
 import { getAllParticipantsForChallenge } from './participantService'
 import { getAllMeasurementsForChallenge } from './measurementService'
+import { getAllMissionCompletionsForChallenge } from './missionService'
 import { calculateFatLossPercentage, calculateMuscleGain, rankEntries } from '../utils/leaderboard'
 import { XP_PER_MISSION } from '../utils/teamScore'
+import { toDateKey } from '../utils/formatDate'
 import type { LeaderboardEntry, Measurement } from '../types'
 
 /**
- * Team XP leaderboard: for every team in the challenge, counts its
- * completed missions with a Firestore **count() aggregation query**
- * (`getCountFromServer`) rather than downloading every missionCompletions
- * document. A full-scale challenge (~300 participants / 4 per team ≈ 75
- * teams, up to ~60 completions each) could mean thousands of completion
- * documents total — an aggregation query is billed as a single read
- * regardless of how many documents it counts, so this scales to the whole
- * challenge without ever downloading completion data (photos included) just
- * to count it. See CLAUDE.md's "performance considerations" note.
+ * Team XP leaderboard: completions are tallied per userId first, then those
+ * per-user counts are summed into each user's team using a userId -> teamId
+ * map built from every team's `members` subcollection (one fetch per team,
+ * via getTeamMembers) — NOT the `teamId` denormalized onto missionCompletions
+ * docs, which exists for leaderboardService's other reads/writes but isn't
+ * needed for this grouping now that `members` is globally readable (see
+ * firestore.rules — this required widening its read rule beyond
+ * isMemberOfTeam()/isAdmin(), the same "rank everyone" trade-off already made
+ * for participants/measurements/missionCompletions; member docs only carry
+ * name/photo/role/joinedAt, nothing as sensitive as a users/{uid} doc).
  *
- * Filters only by `teamId`, not `teamId` + `challengeId` — V1 has exactly
- * one active challenge, so every completion already belongs to it; adding
- * `challengeId` back in would need a composite index the moment this app
- * supports more than one concurrent challenge.
+ * This fetches every completion doc for the challenge in one query
+ * (getAllMissionCompletionsForChallenge, globally readable — same
+ * getAllXForChallenge pattern as missionShortlistService.ts), plus one
+ * members-subcollection read per team, rather than the old one count()
+ * aggregation read per team — trading the old "single read regardless of
+ * size" cost for several reads that download full documents.
  */
 export async function getTeamLeaderboard(challengeId: string): Promise<LeaderboardEntry[]> {
-  const teamsSnap = await getDocs(
-    query(collection(db, 'teams'), where('challengeId', '==', challengeId)),
-  )
+  const [teams, completions] = await Promise.all([
+    getAllTeamsForChallenge(challengeId),
+    getAllMissionCompletionsForChallenge(challengeId),
+  ])
 
-  const entries: LeaderboardEntry[] = await Promise.all(
-    teamsSnap.docs.map(async (teamDoc) => {
-      const countSnap = await getCountFromServer(
-        query(collection(db, 'missionCompletions'), where('teamId', '==', teamDoc.id)),
-      )
-      return {
-        id: teamDoc.id,
-        name: (teamDoc.data().name as string | undefined) || 'Unnamed Team',
-        profileImageUrl: null,
-        value: countSnap.data().count * XP_PER_MISSION,
-      }
-    }),
-  )
+  const membersByTeam = await Promise.all(teams.map((team) => getTeamMembers(team.id)))
 
-  return rankEntries(entries)
+  const teamIdByUser = new Map<string, string>()
+  teams.forEach((team, i) => {
+    for (const member of membersByTeam[i]) {
+      teamIdByUser.set(member.userId, team.id)
+    }
+  })
+
+  const completionCountByUser = new Map<string, number>()
+  for (const completion of completions) {
+    completionCountByUser.set(
+      completion.userId,
+      (completionCountByUser.get(completion.userId) ?? 0) + 1,
+    )
+  }
+
+  const completionCountByTeam = new Map<string, number>()
+  for (const [userId, count] of completionCountByUser) {
+    const teamId = teamIdByUser.get(userId)
+    if (!teamId) continue
+    completionCountByTeam.set(teamId, (completionCountByTeam.get(teamId) ?? 0) + count)
+  }
+
+  // Tie-break for equal-XP teams: within the last 3 days (today, yesterday,
+  // two days ago), whichever team had a member complete a mission most
+  // recently, EARLIER wins — i.e. compare each tied team's latest completedAt
+  // in that window and sort those ascending. A team with no completions in
+  // the window has no such timestamp and sorts after every tied team that
+  // does (treated as +Infinity), since it hasn't shown any recent activity.
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000
+  const recentDateKeys = new Set(
+    [0, 1, 2].map((daysAgo) => toDateKey(Date.now() - daysAgo * ONE_DAY_MS)),
+  )
+  const latestRecentCompletedAtByTeam = new Map<string, number>()
+  for (const completion of completions) {
+    if (!recentDateKeys.has(completion.missionDate)) continue
+    const teamId = teamIdByUser.get(completion.userId)
+    if (!teamId) continue
+    const current = latestRecentCompletedAtByTeam.get(teamId)
+    if (current === undefined || completion.completedAt > current) {
+      latestRecentCompletedAtByTeam.set(teamId, completion.completedAt)
+    }
+  }
+
+  const entries: LeaderboardEntry[] = teams.map((team) => ({
+    id: team.id,
+    name: team.name || 'Unnamed Team',
+    profileImageUrl: null,
+    value: (completionCountByTeam.get(team.id) ?? 0) * XP_PER_MISSION,
+  }))
+
+  return entries.sort((a, b) => {
+    if (b.value !== a.value) return b.value - a.value
+    const aLatest = latestRecentCompletedAtByTeam.get(a.id) ?? Infinity
+    const bLatest = latestRecentCompletedAtByTeam.get(b.id) ?? Infinity
+    return aLatest - bLatest
+  })
 }
 
 /** The measurement with the highest `week` for each userId — "latest" isn't

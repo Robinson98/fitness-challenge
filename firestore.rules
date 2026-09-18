@@ -321,13 +321,18 @@ service cloud.firestore {
     }
 
     match /teams/{teamId}/members/{userId} {
-      // Member identities (name, photo) are restricted to actual teammates —
-      // checked directly against this collection (isMemberOfTeam), not by
-      // cross-referencing users/{uid}.teamId, so every document in the list
-      // resolves the same yes/no for a given reader. isAdmin() is the one
-      // exception, needed so the Admin Data Export feature's arbitrary
-      // collection-path browser can reach this subcollection too.
-      allow read: if isSignedIn() && (isMemberOfTeam(teamId) || isAdmin());
+      // Readable by any signed-in participant, not just teammates —
+      // leaderboardService.ts's Team XP leaderboard needs every team's
+      // member->userId mapping to group missionCompletions by team (see its
+      // doc comment), the same "rank everyone" need that already made
+      // participants/measurements/missionCompletions globally readable (see
+      // the Types note in CLAUDE.md). Member docs only carry name/photo/role/
+      // joinedAt — nothing as sensitive as a users/{uid} doc (email/age/
+      // height/gender), so this trade-off mirrors the one already made
+      // there. This was previously isMemberOfTeam(teamId) || isAdmin();
+      // isAdmin() is now redundant here (isSignedIn() already covers it) but
+      // the helper stays in use elsewhere in this file.
+      allow read: if isSignedIn();
 
       // A member doc can only ever be created by the user it's FOR (doc id
       // == field == the writer's own uid) — as either the founding captain
